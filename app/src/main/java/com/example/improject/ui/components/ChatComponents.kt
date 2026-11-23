@@ -27,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,6 +36,9 @@ import androidx.compose.ui.unit.sp
 import com.example.improject.domain.Announcement
 import com.example.improject.domain.ChatMessage
 import com.example.improject.domain.Role
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 小標籤：用在「公告」與「老師」。只用字重和顏色區分，不加深色底，避免太搶眼。 */
 @Composable
@@ -91,29 +96,43 @@ fun AnnouncementBar(announcement: Announcement?, onClear: (() -> Unit)? = null) 
     }
 }
 
+/** 下午 3:05 */
+private val timeFormat = SimpleDateFormat("a h:mm", Locale.TAIWAN)
+
+fun formatTime(timestamp: Long): String = if (timestamp <= 0L) "" else timeFormat.format(Date(timestamp))
+
 /**
  * 訊息泡泡。
  * 自己的訊息：淺綠；同學的訊息：白底細框；老師的訊息：奶油黃並加上「老師」標籤。
- * 三種泡泡都是淺底深字，彼此靠色相區分，不靠明暗對比。
  * 老師的訊息用發送者的角色判斷（不是看姓名）。
- * canManage 為 true 時（老師看自己的訊息），長按可設為公告或編輯。
+ *
+ * viewerIsTeacher 為 true 時（老師端），長按可以操作：
+ * 自己的訊息可設為公告、編輯、隱藏；學生的訊息可隱藏。
+ * 被隱藏的訊息：學生只看到「已被老師隱藏」，老師看到淡色的原文。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MessageBubble(
     message: ChatMessage,
     isMe: Boolean,
-    canManage: Boolean = false,
+    viewerIsTeacher: Boolean = false,
     onPin: (ChatMessage) -> Unit = {},
-    onEdit: (ChatMessage) -> Unit = {}
+    onEdit: (ChatMessage) -> Unit = {},
+    onHide: (ChatMessage, Boolean) -> Unit = { _, _ -> }
 ) {
     val isTeacherMessage = message.senderRole == Role.TEACHER
     var showMenu by remember { mutableStateOf(false) }
+    val hiddenForMe = message.hidden && !viewerIsTeacher
 
     val bubbleColor: Color
     val textColor: Color
     val border: BorderStroke?
     when {
+        hiddenForMe -> {
+            bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            textColor = MaterialTheme.colorScheme.onSurfaceVariant
+            border = null
+        }
         isMe -> {
             bubbleColor = MaterialTheme.colorScheme.primaryContainer
             textColor = MaterialTheme.colorScheme.onSurface
@@ -143,68 +162,96 @@ fun MessageBubble(
                 Spacer(Modifier.width(8.dp))
             }
             Column(horizontalAlignment = if (isMe) Alignment.End else Alignment.Start) {
-            if (!isMe) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp)
-                ) {
-                    Text(
-                        text = message.senderName,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (isTeacherMessage) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        SoftTag("老師")
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = bubbleColor,
-                border = border,
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .combinedClickable(
-                        onClick = { },
-                        onLongClick = { if (canManage && isMe) showMenu = true }
-                    )
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Column {
+                if (!isMe) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 3.dp)
+                    ) {
                         Text(
-                            text = message.text,
-                            fontSize = if (isTeacherMessage) 18.sp else 17.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = textColor
+                            text = message.senderName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (message.edited) {
-                            Text("已編輯", fontSize = 11.sp, color = textColor.copy(alpha = 0.6f))
+                        if (isTeacherMessage) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            SoftTag("老師")
                         }
                     }
+                }
 
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("設為公告") },
-                            onClick = {
-                                onPin(message)
-                                showMenu = false
-                            }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = bubbleColor,
+                    border = border,
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .alpha(if (message.hidden && viewerIsTeacher) 0.55f else 1f)
+                        .combinedClickable(
+                            onClick = { },
+                            onLongClick = { if (viewerIsTeacher) showMenu = true }
                         )
-                        DropdownMenuItem(
-                            text = { Text("編輯訊息") },
-                            onClick = {
-                                onEdit(message)
-                                showMenu = false
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Column {
+                            if (hiddenForMe) {
+                                Text(
+                                    text = "這則訊息已被老師隱藏",
+                                    fontSize = 15.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    color = textColor
+                                )
+                            } else {
+                                Text(
+                                    text = message.text,
+                                    fontSize = if (isTeacherMessage) 18.sp else 17.sp,
+                                    lineHeight = 25.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = textColor
+                                )
+                                if (message.edited) {
+                                    Text("已編輯", fontSize = 11.sp, color = textColor.copy(alpha = 0.6f))
+                                }
+                                if (message.hidden) {
+                                    Text("已隱藏，學生看不到內容", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                }
                             }
-                        )
+                        }
+
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            if (isMe && !message.hidden) {
+                                DropdownMenuItem(
+                                    text = { Text("設為公告") },
+                                    onClick = {
+                                        onPin(message)
+                                        showMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("編輯訊息") },
+                                    onClick = {
+                                        onEdit(message)
+                                        showMenu = false
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(if (message.hidden) "取消隱藏" else "隱藏這則訊息") },
+                                onClick = {
+                                    onHide(message, !message.hidden)
+                                    showMenu = false
+                                }
+                            )
+                        }
                     }
                 }
+                Text(
+                    text = formatTime(message.timestamp),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
-        }
         }
     }
 }

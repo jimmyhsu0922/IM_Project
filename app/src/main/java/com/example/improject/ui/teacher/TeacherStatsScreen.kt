@@ -35,28 +35,40 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.improject.domain.CATEGORY_COUNT
 import com.example.improject.domain.CATEGORY_LABELS
-import com.example.improject.domain.ChatMessage
+import com.example.improject.ui.chat.ChatViewModel
+import com.example.improject.ui.chat.StatsRange
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.improject.domain.Role
 import com.example.improject.ui.theme.appTopBarColors
 
-/** 老師的統計畫面：這個聊天室裡學生用了哪些分類的句子、每位學生發言幾次。 */
+/** 老師的統計畫面：選定時間範圍內，學生用了哪些分類的句子、每位學生發言幾次。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TeacherStatsScreen(
     roomName: String,
-    messages: List<ChatMessage>,
+    chatViewModel: ChatViewModel,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
-    val studentMessages = remember(messages) { messages.filter { it.senderRole == Role.STUDENT } }
+    var range by rememberSaveable { mutableStateOf(StatsRange.WEEK) }
+    LaunchedEffect(range) { chatViewModel.loadStats(range) }
+    val loaded by chatViewModel.stats.collectAsState()
+    val messages = loaded
+
+    val studentMessages = remember(messages) { messages.orEmpty().filter { it.senderRole == Role.STUDENT } }
     val byCategory = remember(studentMessages) {
         (1..CATEGORY_COUNT).map { category -> studentMessages.count { it.category == category } }
     }
     val byStudent = remember(studentMessages) {
         studentMessages
             .groupBy { it.senderId }
-            .map { entry -> entry.value.last().senderName to entry.value.size }
+            .map { entry -> entry.value.first().senderName to entry.value.size }
             .sortedByDescending { it.second }
     }
     val categoryMax = byCategory.maxOrNull() ?: 0
@@ -74,12 +86,25 @@ fun TeacherStatsScreen(
                 .padding(horizontal = 16.dp)
         ) {
             item {
-                Spacer(modifier = Modifier.height(12.dp))
+                AppSegments(StatsRange.entries.map { it.label }, range.ordinal) { range = StatsRange.entries[it] }
+                Spacer(modifier = Modifier.height(8.dp))
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer,
                     RoundedCornerShape(18.dp)).padding(16.dp)) {
-                    Text("最近 300 則聊天室訊息", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        when (range) {
+                            StatsRange.WEEK -> "本週（從星期一開始）的聊天室訊息"
+                            StatsRange.MONTH -> "本月的聊天室訊息"
+                            StatsRange.ALL -> "全部聊天室訊息（最多計算最近 2000 則）"
+                        },
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(Modifier.height(12.dp))
-                    Text("其中有 ${studentMessages.size} 則學生發言", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    if (messages == null) {
+                        Text("讀取中…", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text("其中有 ${studentMessages.size} 則學生發言", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text("各類句子使用次數", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -98,14 +123,16 @@ fun TeacherStatsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
                 Text("每位學生發言次數", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
-                if (byStudent.isEmpty()) {
-                    Text("還沒有學生發言。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (messages != null && byStudent.isEmpty()) {
+                    Text("這段期間還沒有學生發言。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            item {
-                DesignCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        byStudent.forEach { pair -> StatBar(pair.first, pair.second, studentMax) }
+            if (byStudent.isNotEmpty()) {
+                item {
+                    DesignCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) {
+                            byStudent.forEach { pair -> StatBar(pair.first, pair.second, studentMax) }
+                        }
                     }
                 }
             }

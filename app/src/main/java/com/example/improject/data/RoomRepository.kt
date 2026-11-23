@@ -40,6 +40,25 @@ class RoomRepository {
             .limitToLast(MESSAGE_LIMIT)
             .asFlow { it.toChatMessage() }
 
+    /** 最近幾則訊息（算其他聊天室的未讀數用）。 */
+    fun observeRecent(roomId: String, limit: Long): Flow<List<ChatMessage>> =
+        rooms.document(roomId).collection("messages")
+            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .limitToLast(limit)
+            .asFlow { it.toChatMessage() }
+
+    /** 統計用：一次讀取某個時間之後的訊息（since 為 null 表示不限時間），最多 limit 則。 */
+    suspend fun loadMessagesSince(roomId: String, since: Long?, limit: Long): List<ChatMessage> {
+        var query: Query = rooms.document(roomId).collection("messages")
+        if (since != null) query = query.whereGreaterThanOrEqualTo("timestamp", since)
+        val snapshot = query
+            .orderBy("timestamp", Query.Direction.DESCENDING)
+            .limit(limit)
+            .get()
+            .awaitResult()
+        return snapshot.documents.map { it.toChatMessage() }
+    }
+
     fun sendMessage(
         roomId: String,
         sender: AppUser,
@@ -65,6 +84,13 @@ class RoomRepository {
     fun editMessage(roomId: String, messageId: String, newText: String, onError: (Throwable) -> Unit) {
         rooms.document(roomId).collection("messages").document(messageId)
             .update(mapOf("text" to newText, "edited" to true))
+            .addOnFailureListener { onError(it) }
+    }
+
+    /** 老師隱藏或取消隱藏一則訊息。 */
+    fun setHidden(roomId: String, messageId: String, hidden: Boolean, onError: (Throwable) -> Unit) {
+        rooms.document(roomId).collection("messages").document(messageId)
+            .update(mapOf("hidden" to hidden))
             .addOnFailureListener { onError(it) }
     }
 
@@ -116,5 +142,6 @@ private fun DocumentSnapshot.toChatMessage(): ChatMessage = ChatMessage(
     vocabId = getString("vocabId").orEmpty(),
     category = (getLong("category") ?: 0L).toInt(),
     timestamp = getLong("timestamp") ?: 0L,
-    edited = getBoolean("edited") ?: false
+    edited = getBoolean("edited") ?: false,
+    hidden = getBoolean("hidden") ?: false
 )

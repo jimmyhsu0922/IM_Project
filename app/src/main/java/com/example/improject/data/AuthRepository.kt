@@ -1,6 +1,7 @@
 package com.example.improject.data
 
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 
@@ -18,6 +19,27 @@ class AuthRepository {
 
     fun signOut() {
         auth.signOut()
+    }
+
+    /**
+     * 登入狀態變成「未登入」時通知（例如在別台裝置改了密碼，這台的登入憑證被 Firebase 作廢）。
+     * 回傳的函式用來取消監聽。
+     */
+    fun onSignedOut(callback: () -> Unit): () -> Unit {
+        val listener = FirebaseAuth.AuthStateListener { if (it.currentUser == null) callback() }
+        auth.addAuthStateListener(listener)
+        return { auth.removeAuthStateListener(listener) }
+    }
+
+    /**
+     * 修改自己的密碼。Firebase 規定改密碼前要再驗證一次目前的密碼。
+     * 目前的密碼錯誤時丟出 FirebaseAuthInvalidCredentialsException。
+     */
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        val user = auth.currentUser ?: throw IllegalStateException("登入已失效，請重新登入")
+        val email = user.email ?: throw IllegalStateException("找不到登入資料，請重新登入")
+        user.reauthenticate(EmailAuthProvider.getCredential(email, currentPassword)).awaitResult()
+        user.updatePassword(newPassword).awaitResult()
     }
 
     /** 管理員替別人建立帳號，回傳新帳號的 uid。帳號已存在時丟出例外。 */
