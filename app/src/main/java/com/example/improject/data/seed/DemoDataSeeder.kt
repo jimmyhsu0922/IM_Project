@@ -23,14 +23,23 @@ class DemoDataSeeder(
         val account: String,
         val name: String,
         val role: Role,
-        val grade: Int,
-        val classIds: List<String>,
-        val clubIds: List<String>
+        /** 所在班級的年級（每個年級只有一班示範班級）。 */
+        val classGrade: Int,
+        val clubIds: List<String>,
+        val seatNo: Int = 0,
+        /** 是不是這個班的班導。 */
+        val homeroom: Boolean = false
     )
 
     suspend fun seed(log: (String) -> Unit) {
         log("建立班級與社團…")
-        DEMO_GRADES.forEach { grade -> school.addClass(grade, 1, SCHOOL_YEAR) }
+        // 已經有同年級一班就沿用，不重複建立。
+        val existing = school.getClasses().filter { !it.archived }
+        val year = existing.mapNotNull { it.schoolYear.toIntOrNull() }.maxOrNull()?.toString() ?: SCHOOL_YEAR
+        val classIdByGrade = DEMO_GRADES.associateWith { grade ->
+            existing.firstOrNull { it.grade == grade && it.number == 1 }?.id
+                ?: school.addClass(grade, 1, year).id
+        }
         DEMO_CLUBS.forEach { (id, name) -> school.addClub(id, name) }
 
         log("匯入預設句庫（只補上缺少的句子）…")
@@ -41,19 +50,22 @@ class DemoDataSeeder(
         demoAccounts().forEach { demo ->
             try {
                 val uid = auth.createOrFindAccount(demo.account, DEMO_PASSWORD)
+                val classId = classIdByGrade.getValue(demo.classGrade)
                 users.save(
                     AppUser(
                         uid = uid,
                         account = demo.account,
                         realName = demo.name,
                         role = demo.role,
-                        grade = demo.grade,
-                        classIds = demo.classIds,
+                        grade = if (demo.role == Role.STUDENT) demo.classGrade else 0,
+                        classIds = listOf(classId),
                         clubIds = demo.clubIds,
                         active = true,
-                        mustChangePassword = false
+                        mustChangePassword = false,
+                        seatNo = demo.seatNo
                     )
                 )
+                if (demo.homeroom) school.setHomeroom(classId, uid)
                 log("✓ ${demo.account}　${demo.name}")
             } catch (e: Exception) {
                 log("✗ ${demo.account}：${e.toFriendlyMessage()}")
@@ -89,14 +101,13 @@ class DemoDataSeeder(
             )
             val result = mutableListOf<DemoAccount>()
             DEMO_GRADES.forEachIndexed { index, grade ->
-                val classId = SchoolRepository.classId(grade, 1)
                 result += DemoAccount(
                     account = "T${grade}01",
                     name = teacherNames[index],
                     role = Role.TEACHER,
-                    grade = 0,
-                    classIds = listOf(classId),
-                    clubIds = teacherClubs[index]
+                    classGrade = grade,
+                    clubIds = teacherClubs[index],
+                    homeroom = true
                 )
                 studentNames[index].forEachIndexed { seatIndex, name ->
                     val seat = seatIndex + 1
@@ -104,9 +115,9 @@ class DemoDataSeeder(
                         account = "%d01%02d".format(grade, seat),
                         name = name,
                         role = Role.STUDENT,
-                        grade = grade,
-                        classIds = listOf(classId),
-                        clubIds = listOf(if (seat % 2 == 1) "club-guitar" else "club-band")
+                        classGrade = grade,
+                        clubIds = listOf(if (seat % 2 == 1) "club-guitar" else "club-band"),
+                        seatNo = seat
                     )
                 }
             }

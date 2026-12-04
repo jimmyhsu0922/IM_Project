@@ -71,7 +71,8 @@ private fun AppUser.toMap(): Map<String, Any> = mapOf(
     "classIds" to classIds,
     "clubIds" to clubIds,
     "active" to active,
-    "mustChangePassword" to mustChangePassword
+    "mustChangePassword" to mustChangePassword,
+    "seatNo" to seatNo
 )
 
 private fun DocumentSnapshot.stringList(listField: String, legacyField: String): List<String> {
@@ -90,5 +91,6 @@ private fun DocumentSnapshot.toAppUser(): AppUser = AppUser(
     clubIds = stringList("clubIds", "clubId"),
     active = getBoolean("active") ?: true,
     mustChangePassword = getBoolean("mustChangePassword") ?: false,
-    sessionId = getString("sessionId").orEmpty()
+    sessionId = getString("sessionId").orEmpty(),
+    seatNo = (getLong("seatNo") ?: 0L).toInt()
 )

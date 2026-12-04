@@ -67,7 +67,8 @@ fun StudentChatScreen(
     val lastMessage = messages.lastOrNull()
     val latestOtherMessage = if (lastMessage != null && lastMessage.senderId != user.uid) lastMessage else null
     val className = options.firstOrNull { it.id == user.primaryClassId }?.name.orEmpty()
-    val subtitle = if (className.isBlank()) user.realName else "${user.realName}・$className"
+    val seat = if (user.seatNo > 0) " ${user.seatNo} 號" else ""
+    val subtitle = if (className.isBlank()) user.realName else "${user.realName}・$className$seat"
 
     Scaffold(
         topBar = {
@@ -89,7 +90,7 @@ fun StudentChatScreen(
 
             if (roomId.isBlank()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("還沒有分配班級，請聯絡老師。")
+                    Text("新學年還沒分班，請等老師安排好再回來看看。")
                 }
                 return@Column
             }

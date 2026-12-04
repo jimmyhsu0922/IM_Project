@@ -51,7 +51,9 @@ data class AppUser(
     /** 管理員建立的帳號第一次登入時必須先改密碼。 */
     val mustChangePassword: Boolean = false,
     /** 最後一次登入的那台裝置的登入代碼；同一個帳號只能有一台裝置在線上。 */
-    val sessionId: String = ""
+    val sessionId: String = "",
+    /** 座號；0 表示還沒有座號（例如重新編班前的待分班學生、老師）。 */
+    val seatNo: Int = 0
 ) {
     val gradeBand: GradeBand get() = GradeBand.forGrade(grade)
 
@@ -62,12 +64,23 @@ data class AppUser(
     val roomIds: List<String> get() = (classIds + clubIds).distinct()
 }
 
-/** classes/{classId} */
+/**
+ * classes/{classId}
+ * 一個班級代表一個學年的一群人。新學年匯入全校名單時，班級一律重建成新學年的新班級，
+ * 上一學年的班級封存（archived），聊天紀錄只有管理員看得到。代碼只是識別用。
+ */
 data class SchoolClass(
     val id: String = "",
     val name: String = "",
     val grade: Int = 0,
-    val schoolYear: String = ""
+    /** 班號，例如「三年二班」的 2。 */
+    val number: Int = 0,
+    /** 目前學年，例如 115。 */
+    val schoolYear: String = "",
+    /** 班導的 uid；空字串表示還沒指定。 */
+    val homeroomTeacherId: String = "",
+    /** 已封存：重新編班或畢業後的舊班級，不再有成員，聊天紀錄保留給管理員查看。 */
+    val archived: Boolean = false
 )
 
 /** clubs/{clubId} */

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -145,6 +147,9 @@ private fun AccountsTab(vm: AdminViewModel) {
     var showCreate by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showImportLog by remember { mutableStateOf(false) }
+    var newYear by remember { mutableStateOf(false) }
+    val plan by vm.importPlan.collectAsState()
+    val formError by vm.formError.collectAsState()
     var editing by remember { mutableStateOf<AppUser?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var roleFilter by remember { mutableStateOf<Role?>(null) }
@@ -152,8 +157,15 @@ private fun AccountsTab(vm: AdminViewModel) {
     val classNames = remember(classes) { classes.associate { it.id to it.name } }
     val clubNames = remember(clubs) { clubs.associate { it.id to it.name } }
 
-    fun groupNames(item: AppUser): List<String> =
-        item.classIds.map { classNames[it] ?: it } + item.clubIds.map { clubNames[it] ?: it }
+    val activeClasses = remember(classes) { classes.filter { !it.archived } }
+
+    /** 清單上顯示的班級、座號、社團；新學年還沒分班的學生標示「待分班」。 */
+    fun groupNames(item: AppUser): List<String> = buildList {
+        addAll(item.classIds.map { classNames[it] ?: it })
+        if (item.role == Role.STUDENT && item.seatNo > 0) add("${item.seatNo} 號")
+        if (item.role == Role.STUDENT && item.active && item.classIds.isEmpty()) add("待分班")
+        addAll(item.clubIds.map { clubNames[it] ?: it })
+    }
 
     val shown = remember(users, query, roleFilter, classNames, clubNames) {
         val q = query.trim()
@@ -171,8 +183,7 @@ private fun AccountsTab(vm: AdminViewModel) {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             if (bytes != null) {
                 showImport = false
-                showImportLog = true
-                vm.importCsv(decodeText(bytes))
+                vm.prepareImport(decodeText(bytes), newYear)
             }
         }
     }
@@ -187,14 +198,14 @@ private fun AccountsTab(vm: AdminViewModel) {
             OutlinedButton(onClick = { showImport = true }, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
                 Text("匯入名單")
             }
-            Button(onClick = { showCreate = true }, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
+            Button(onClick = { vm.clearFormError(); showCreate = true }, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
                 Text("＋ 新增")
             }
         }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜尋姓名、帳號、班級或社團") },
+            placeholder = { Text("搜尋姓名、帳號、班級、社團或「待分班」") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -240,7 +251,7 @@ private fun AccountsTab(vm: AdminViewModel) {
                             )
                         }
                     },
-                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = item.role != Role.ADMIN) { editing = item }
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = item.role != Role.ADMIN) { vm.clearFormError(); editing = item }
                 )
                 HorizontalDivider()
             }
@@ -250,12 +261,13 @@ private fun AccountsTab(vm: AdminViewModel) {
     if (showCreate) {
         AccountDialog(
             initial = null,
-            classes = classes,
+            classes = activeClasses,
             clubs = clubs,
             busy = busy,
-            onDismiss = { showCreate = false },
-            onSave = { role, account, name, password, classIds, clubIds, _ ->
-                vm.createAccount(role, account, name, password, classIds, clubIds) { showCreate = false }
+            error = formError,
+            onDismiss = { vm.clearFormError(); showCreate = false },
+            onSave = { role, account, name, password, classIds, clubIds, seatNo, _ ->
+                vm.createAccount(role, account, name, password, classIds, clubIds, seatNo) { showCreate = false }
             }
         )
     }
@@ -264,12 +276,13 @@ private fun AccountsTab(vm: AdminViewModel) {
     if (target != null) {
         AccountDialog(
             initial = target,
-            classes = classes,
+            classes = activeClasses,
             clubs = clubs,
             busy = busy,
-            onDismiss = { editing = null },
-            onSave = { role, _, name, _, classIds, clubIds, active ->
-                vm.updateUser(target, role, name, classIds, clubIds, active) { editing = null }
+            error = formError,
+            onDismiss = { vm.clearFormError(); editing = null },
+            onSave = { role, _, name, _, classIds, clubIds, seatNo, active ->
+                vm.updateUser(target, role, name, classIds, clubIds, seatNo, active) { editing = null }
             }
         )
     }
@@ -281,17 +294,34 @@ private fun AccountsTab(vm: AdminViewModel) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("請準備一個 CSV 檔（Excel 可以「另存新檔」成 CSV），每一列一個人，欄位依序是：")
-                    Text("身分,帳號,姓名,初始密碼,班級,社團", fontWeight = FontWeight.Bold)
-                    Text("例：學生,10105,王大同,abc12345,一年一班,吉他社;熱音社", fontSize = 13.sp)
+                    Text("身分,帳號,姓名,初始密碼,班級,社團,座號,導師班", fontWeight = FontWeight.Bold)
                     Text(
-                        "・身分填「學生」或「老師」\n" +
-                            "・班級、社團填名稱或代碼，多個用分號「;」分開；學生只能有一個班級\n" +
+                        "例：\n學生,115001,王大同,abc12345,三年二班,吉他社,5,\n老師,T012,李美華,abc12345,三年二班,,,三年二班",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "・身分填「學生」或「老師」；座號、導師班可以留空\n" +
+                            "・帳號已經存在：更新姓名、班級、社團、座號，並重新啟用，密碼不變（初始密碼可留空）\n" +
+                            "・帳號不存在：建立新帳號，需要初始密碼\n" +
+                            "・班級寫成「三年二班」；系統裡還沒有的班級會自動建立\n" +
+                            "・導師班：這位老師擔任班導的班級\n" +
+                            "・班級、社團有多個時用分號「;」分開；學生只能有一個班級\n" +
                             "・第一列是標題也沒關係，會自動略過\n" +
-                            "・已經存在的帳號會略過\n" +
-                            "・Firebase 限制同一個網路每小時大約只能建立 100 個帳號，人數多時請分批匯入",
+                            "・匯入前會先顯示預覽，確認後才寫入\n" +
+                            "・Firebase 限制同一個網路每小時大約只能建立 100 個新帳號，人數多時請分批匯入",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { newYear = !newYear }
+                    ) {
+                        Checkbox(checked = newYear, onCheckedChange = { newYear = it })
+                        Text(
+                            "這是新學年的全校名單：班級全部建立成新學年的新班級，上一學年的班級封存，名單上沒有的學生與老師一律停用",
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -303,9 +333,93 @@ private fun AccountsTab(vm: AdminViewModel) {
         )
     }
 
+    val preview = plan
+    if (preview != null) {
+        ImportPreviewDialog(
+            plan = preview,
+            classNames = classNames,
+            onConfirm = {
+                showImportLog = true
+                vm.applyImport()
+            },
+            onDismiss = { vm.cancelImport() }
+        )
+    }
+
     if (showImportLog) {
         TaskLogDialog(vm, title = "匯入名單", onClose = { showImportLog = false })
     }
+}
+
+/** 匯入前的預覽：列出會新增、更新、停用多少人，以及有問題而會被略過的列。 */
+@Composable
+private fun ImportPreviewDialog(
+    plan: ImportPlan,
+    classNames: Map<String, String>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val nothingToDo = plan.rows.isEmpty() && plan.deactivations.isEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("確認匯入") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                plan.newSchoolYear?.let { year ->
+                    Text("新學年：$year 學年", fontWeight = FontWeight.Bold)
+                }
+                Text("新增帳號：${plan.createCount} 個")
+                Text("更新帳號：${plan.updateCount} 個")
+                if (plan.deactivations.isNotEmpty()) {
+                    Text(
+                        "停用名單外的帳號：${plan.deactivations.size} 個",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        plan.deactivations.take(30).joinToString("、") { it.realName } +
+                            if (plan.deactivations.size > 30) "…" else "",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (plan.newClasses.isNotEmpty()) {
+                    Text("自動新建班級：" + plan.newClasses.joinToString("、") { it.name })
+                }
+                if (plan.archiveClasses.isNotEmpty()) {
+                    Text(
+                        "封存上一學年的班級：" + plan.archiveClasses.joinToString("、") { it.name } +
+                            "（聊天紀錄只有管理員看得到）",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (plan.homeroomCount > 0) {
+                    val names = plan.rows.mapNotNull { row ->
+                        row.homeroomClassId?.let { id ->
+                            val className = classNames[id] ?: plan.newClasses.firstOrNull { it.id == id }?.name ?: id
+                            "$className：${row.realName.ifBlank { row.account }}"
+                        }
+                    }
+                    Text("指定班導：" + names.joinToString("、"))
+                }
+                if (plan.problems.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        "有 ${plan.problems.size} 筆有問題，會被略過：",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold
+                    )
+                    plan.problems.forEach { Text(it, fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, enabled = !nothingToDo) { Text("確定匯入") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 /** Excel 存的 CSV 可能是 UTF-8 或 Big5，先試 UTF-8，不行再用 Big5。 */
@@ -330,8 +444,9 @@ private fun AccountDialog(
     classes: List<SchoolClass>,
     clubs: List<Club>,
     busy: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
-    onSave: (Role, String, String, String, List<String>, List<String>, Boolean) -> Unit
+    onSave: (Role, String, String, String, List<String>, List<String>, Int, Boolean) -> Unit
 ) {
     val key = initial?.uid ?: "new"
     var role by remember(key) { mutableStateOf(initial?.role ?: Role.STUDENT) }
@@ -341,6 +456,7 @@ private fun AccountDialog(
     var classIds by remember(key) { mutableStateOf(initial?.classIds.orEmpty().toSet()) }
     var clubIds by remember(key) { mutableStateOf(initial?.clubIds.orEmpty().toSet()) }
     var active by remember(key) { mutableStateOf(initial?.active ?: true) }
+    var seatText by remember(key) { mutableStateOf(initial?.seatNo?.takeIf { it > 0 }?.toString().orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -350,6 +466,7 @@ private fun AccountDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FormError(error)
                 DropdownField(
                     label = "身分",
                     options = listOf(Role.STUDENT, Role.TEACHER),
@@ -396,6 +513,14 @@ private fun AccountDialog(
                         optionLabel = { it.name },
                         onSelect = { classIds = setOf(it.id) }
                     )
+                    OutlinedTextField(
+                        value = seatText,
+                        onValueChange = { text -> seatText = text.filter { it.isDigit() }.take(2) },
+                        label = { Text("座號（可留空）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     MultiSelectField(
                         label = "負責的班級",
@@ -429,7 +554,7 @@ private fun AccountDialog(
                     // 依班級清單原本的順序存，畫面上的切換列才會固定。
                     val orderedClasses = classes.map { it.id }.filter { it in classIds }
                     val orderedClubs = clubs.map { it.id }.filter { it in clubIds }
-                    onSave(role, account, name, password, orderedClasses, orderedClubs, active)
+                    onSave(role, account, name, password, orderedClasses, orderedClubs, seatText.toIntOrNull() ?: 0, active)
                 },
                 enabled = !busy
             ) {
@@ -450,34 +575,83 @@ private fun SchoolTab(vm: AdminViewModel) {
     val clubs by vm.clubs.collectAsState()
     val users by vm.users.collectAsState()
     val busy by vm.busy.collectAsState()
+    val formError by vm.formError.collectAsState()
 
     var showAddClass by remember { mutableStateOf(false) }
     var showAddClub by remember { mutableStateOf(false) }
     var deletingClass by remember { mutableStateOf<SchoolClass?>(null) }
     var deletingClub by remember { mutableStateOf<Club?>(null) }
+    var homeroomFor by remember { mutableStateOf<SchoolClass?>(null) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+
+    val activeClasses = classes.filter { !it.archived }
+    val archivedClasses = classes.filter { it.archived }
+    val userById = users.associateBy { it.uid }
+    val teachers = users.filter { it.role == Role.TEACHER && it.active }
+    val homeroomIds = activeClasses.map { it.homeroomTeacherId }.filter { it.isNotBlank() }.toSet()
+    val waitingStudents = users.count { it.role == Role.STUDENT && it.active && it.classIds.isEmpty() }
+    val classesWithoutHomeroom = activeClasses.filter { it.homeroomTeacherId.isBlank() }
+    val freeTeachers = teachers.filter { it.uid !in homeroomIds }
 
     fun members(id: String) = users.count { id in it.roomIds }
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
+        if (waitingStudents > 0 || classesWithoutHomeroom.isNotEmpty()) {
+            item {
+                DesignCard(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("待處理", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        if (waitingStudents > 0) {
+                            Text("・沒有班級的學生 $waitingStudents 位：到「帳號」分頁搜尋「待分班」，逐一設定班級。", fontSize = 13.sp)
+                        }
+                        if (classesWithoutHomeroom.isNotEmpty()) {
+                            Text(
+                                "・還沒有班導：" + classesWithoutHomeroom.joinToString("、") { it.name } + "。點班級即可指定。",
+                                fontSize = 13.sp
+                            )
+                        }
+                        if (freeTeachers.isNotEmpty()) {
+                            Text(
+                                "・目前沒有帶班的老師：" + freeTeachers.joinToString("、") { it.realName },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
-            SectionHeader(title = "班級（${classes.size}）", actionLabel = "＋ 新增班級", enabled = !busy) {
+            SectionHeader(title = "班級（${activeClasses.size}）", actionLabel = "＋ 新增班級", enabled = !busy) {
+                vm.clearFormError()
                 showAddClass = true
             }
         }
-        items(classes, key = { "class-item-${it.id}" }) { item: SchoolClass ->
+        items(activeClasses, key = { "class-item-${it.id}" }) { item: SchoolClass ->
+            val homeroom = userById[item.homeroomTeacherId]
             ListItem(
                 headlineContent = { Text(item.name) },
-                supportingContent = { Text("${item.schoolYear} 學年度・${members(item.id)} 位成員") },
+                supportingContent = {
+                    Text(
+                        "班導：${homeroom?.realName ?: "尚未指定"}・${members(item.id)} 位成員",
+                        color = if (homeroom == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
                 trailingContent = {
                     IconButton(onClick = { deletingClass = item }, enabled = !busy) {
                         Icon(Icons.Default.Delete, "刪除${item.name}")
                     }
+                },
+                modifier = Modifier.clickable(enabled = !busy) {
+                    vm.clearFormError()
+                    homeroomFor = item
                 }
             )
             HorizontalDivider()
         }
         item {
             SectionHeader(title = "社團（${clubs.size}）", actionLabel = "＋ 新增社團", enabled = !busy) {
+                vm.clearFormError()
                 showAddClub = true
             }
         }
@@ -493,10 +667,32 @@ private fun SchoolTab(vm: AdminViewModel) {
             )
             HorizontalDivider()
         }
+        if (archivedClasses.isNotEmpty()) {
+            item {
+                TextButton(onClick = { showArchived = !showArchived }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text(if (showArchived) "收起已封存的班級" else "已封存的班級（${archivedClasses.size}）")
+                }
+            }
+            if (showArchived) {
+                items(archivedClasses, key = { "archived-${it.id}" }) { item: SchoolClass ->
+                    val homeroom = userById[item.homeroomTeacherId]
+                    ListItem(
+                        headlineContent = { Text("${item.name}（${item.schoolYear} 學年）") },
+                        supportingContent = { Text("已封存・班導：${homeroom?.realName ?: "無"}") },
+                        trailingContent = {
+                            IconButton(onClick = { deletingClass = item }, enabled = !busy) {
+                                Icon(Icons.Default.Delete, "刪除${item.name}")
+                            }
+                        }
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
         item {
             Text(
-                "新增班級或社團時會自動建立對應的聊天室。成員請到「帳號」分頁指派。" +
-                    "還有成員的班級或社團不能刪除。",
+                "點班級可以指定班導。新增班級或社團時會自動建立對應的聊天室，成員請到「帳號」分頁指派或用匯入名單。" +
+                    "還有成員的班級或社團不能刪除。匯入新學年名單後，上一學年的班級會封存，聊天紀錄只有管理員看得到。",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp)
@@ -512,6 +708,7 @@ private fun SchoolTab(vm: AdminViewModel) {
             title = { Text("新增班級") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FormError(formError)
                     DropdownField(
                         label = "年級",
                         options = (1..6).toList(),
@@ -521,7 +718,7 @@ private fun SchoolTab(vm: AdminViewModel) {
                     )
                     DropdownField(
                         label = "班別",
-                        options = (1..8).toList(),
+                        options = (1..SchoolRepository.CLASS_NAMES.size).toList(),
                         selectedLabel = SchoolRepository.CLASS_NAMES[number - 1],
                         optionLabel = { SchoolRepository.CLASS_NAMES[it - 1] },
                         onSelect = { number = it }
@@ -545,13 +742,16 @@ private fun SchoolTab(vm: AdminViewModel) {
             onDismissRequest = { showAddClub = false },
             title = { Text("新增社團") },
             text = {
-                OutlinedTextField(
-                    value = clubName,
-                    onValueChange = { clubName = it },
-                    label = { Text("社團名稱") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FormError(formError)
+                    OutlinedTextField(
+                        value = clubName,
+                        onValueChange = { clubName = it },
+                        label = { Text("社團名稱") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = { vm.addClub(clubName) { showAddClub = false } }, enabled = !busy) {
@@ -564,10 +764,51 @@ private fun SchoolTab(vm: AdminViewModel) {
         )
     }
 
+    homeroomFor?.let { item ->
+        var selected by remember(item.id) { mutableStateOf(userById[item.homeroomTeacherId]) }
+        AlertDialog(
+            onDismissRequest = { homeroomFor = null },
+            title = { Text("${item.name}的班導") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FormError(formError)
+                    DropdownField(
+                        label = "班導",
+                        options = listOf<AppUser?>(null) + teachers,
+                        selectedLabel = selected?.realName ?: NONE_LABEL,
+                        optionLabel = { teacher ->
+                            when {
+                                teacher == null -> NONE_LABEL
+                                teacher.uid in homeroomIds && teacher.uid != item.homeroomTeacherId -> "${teacher.realName}（已帶其他班）"
+                                else -> teacher.realName
+                            }
+                        },
+                        onSelect = { selected = it }
+                    )
+                    Text(
+                        "班導會自動加入這個班的聊天室。也可以在匯入名單的「導師班」欄位一次指定。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.setHomeroom(item, selected) { homeroomFor = null } }, enabled = !busy) {
+                    Text("儲存")
+                }
+            },
+            dismissButton = { TextButton(onClick = { homeroomFor = null }) { Text("取消") } }
+        )
+    }
+
     deletingClass?.let { item ->
         ConfirmDialog(
             title = "刪除${item.name}？",
-            body = "班級和它的聊天室都會刪除，無法復原。",
+            body = if (item.archived) {
+                "這個封存的班級和它的聊天紀錄都會刪除，無法復原。"
+            } else {
+                "班級和它的聊天室都會刪除，無法復原。"
+            },
             confirmLabel = "刪除",
             danger = true,
             onConfirm = { vm.deleteClass(item) },
@@ -607,6 +848,7 @@ private fun VocabularyTab(vm: AdminViewModel) {
     val band by vm.band.collectAsState()
     val entries by vm.vocabulary.collectAsState()
     val busy by vm.busy.collectAsState()
+    val formError by vm.formError.collectAsState()
 
     var category by rememberSaveable { mutableIntStateOf(1) }
     var editing by remember { mutableStateOf<VocabEntry?>(null) }
@@ -646,7 +888,7 @@ private fun VocabularyTab(vm: AdminViewModel) {
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(onClick = { creating = true }, enabled = !busy, modifier = Modifier.weight(1f)) {
+            Button(onClick = { vm.clearFormError(); creating = true }, enabled = !busy, modifier = Modifier.weight(1f)) {
                 Text("＋ 新增句子")
             }
             OutlinedButton(onClick = { showImport = true }, enabled = !busy, modifier = Modifier.weight(1f)) {
@@ -685,7 +927,7 @@ private fun VocabularyTab(vm: AdminViewModel) {
                             enabled = !busy
                         )
                     },
-                    modifier = Modifier.clickable { editing = item }
+                    modifier = Modifier.clickable { vm.clearFormError(); editing = item }
                 )
                 HorizontalDivider()
             }
@@ -699,7 +941,9 @@ private fun VocabularyTab(vm: AdminViewModel) {
             initial = target,
             defaultCategory = category,
             busy = busy,
+            error = formError,
             onDismiss = {
+                vm.clearFormError()
                 creating = false
                 editing = null
             },
@@ -753,6 +997,7 @@ private fun VocabDialog(
     initial: VocabEntry?,
     defaultCategory: Int,
     busy: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onSave: (String, Int, String) -> Unit,
     onDelete: (VocabEntry) -> Unit
@@ -772,6 +1017,7 @@ private fun VocabDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FormError(error)
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -827,7 +1073,6 @@ private fun VocabDialog(
 private fun SystemTab(vm: AdminViewModel) {
     val busy by vm.busy.collectAsState()
     val log by vm.taskLog.collectAsState()
-    var confirmPromote by remember { mutableStateOf(false) }
     var confirmDeactivate by remember { mutableStateOf(false) }
     var confirmSeed by remember { mutableStateOf(false) }
 
@@ -840,15 +1085,13 @@ private fun SystemTab(vm: AdminViewModel) {
     ) {
         DesignCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("學年升級", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("新學年", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "一到五年級的學生升到下一個年級的同號班級（例如一年一班升到二年一班，沒有的班級會自動建立）；" +
-                        "六年級學生視為畢業並停用。老師與社團不會變動。",
+                    "每年開學前，到「帳號」分頁按「匯入名單」，勾選「這是新學年的全校名單」，匯入整理好的全校名單即可。" +
+                        "升級、重新編班、換班導、新生入學、畢業都由名單決定：名單裡的班級會建立成新學年的新班級，" +
+                        "上一學年的班級封存，名單上沒有的人停用。",
                     fontSize = 14.sp
                 )
-                Button(onClick = { confirmPromote = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text("執行學年升級")
-                }
             }
         }
 
@@ -883,16 +1126,6 @@ private fun SystemTab(vm: AdminViewModel) {
         }
     }
 
-    if (confirmPromote) {
-        ConfirmDialog(
-            title = "執行學年升級？",
-            body = "所有在學學生都會升一個年級，六年級學生會被停用。每個學年只能按一次，按兩次會升兩級。",
-            confirmLabel = "確定升級",
-            danger = true,
-            onConfirm = { vm.promoteSchoolYear() },
-            onDismiss = { confirmPromote = false }
-        )
-    }
     if (confirmDeactivate) {
         ConfirmDialog(
             title = "停用所有示範帳號？",
@@ -916,6 +1149,24 @@ private fun SystemTab(vm: AdminViewModel) {
 }
 
 // ====================== 共用元件 ======================
+
+/** 對話框裡的錯誤訊息（對話框會蓋住畫面下方的提示列，所以錯誤要顯示在這裡）。 */
+@Composable
+private fun FormError(text: String?) {
+    if (text.isNullOrBlank()) return
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+}
 
 /** 確認視窗；danger 為 true 時確認按鈕用紅色。按下確認後會自動關閉。 */
 @Composable
