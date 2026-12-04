@@ -9,8 +9,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.improject.domain.RoomOption
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +39,23 @@ fun BrandIcon(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 每個畫面頂端的標題列。
+ * onLogout 不是 null 時，右邊會有「帳號」按鈕：點開可以修改密碼或登出，登出前會再確認一次。
+ * actions 放額外的按鈕，例如老師的「互動統計」。
+ */
 @Composable
-fun AppHeader(title: String, subtitle: String, onLogout: (() -> Unit)? = null, onBack: (() -> Unit)? = null) {
+fun AppHeader(
+    title: String,
+    subtitle: String,
+    onLogout: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
+    onChangePassword: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -42,12 +67,100 @@ fun AppHeader(title: String, subtitle: String, onLogout: (() -> Unit)? = null, o
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        actions()
         if (onLogout != null) {
-            OutlinedIconButton(onClick = onLogout, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.ExitToApp, "登出", tint = MaterialTheme.colorScheme.primary)
+            Box {
+                OutlinedIconButton(onClick = { menuOpen = true }, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.Person, "帳號", tint = MaterialTheme.colorScheme.primary)
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (onChangePassword != null) {
+                        DropdownMenuItem(
+                            text = { Text("修改密碼") },
+                            leadingIcon = { Icon(Icons.Default.Lock, null) },
+                            onClick = {
+                                menuOpen = false
+                                onChangePassword()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("登出") },
+                        leadingIcon = { Icon(Icons.Default.ExitToApp, null) },
+                        onClick = {
+                            menuOpen = false
+                            confirmLogout = true
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmLogout && onLogout != null) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("要登出嗎？") },
+            text = { Text("登出後要重新輸入帳號和密碼才能使用。") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmLogout = false
+                    onLogout()
+                }) { Text("登出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+/**
+ * 聊天室切換列。只有一個聊天室時不顯示；三個以內用並排按鈕，更多時改成可以左右滑動。
+ * 有未讀訊息的聊天室，名稱後面會加上數字。
+ */
+@Composable
+fun RoomSwitcher(
+    options: List<RoomOption>,
+    selectedId: String,
+    unread: Map<String, Int>,
+    onSelect: (String) -> Unit
+) {
+    if (options.size <= 1) return
+    fun label(option: RoomOption): String {
+        val count = unread[option.id] ?: 0
+        val shown = if (count > 49) "49+" else count.toString()
+        return if (count > 0) "${option.name}（$shown）" else option.name
+    }
+    val selectedIndex = options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    if (options.size <= 3) {
+        AppSegments(options.map { label(it) }, selectedIndex) { onSelect(options[it].id) }
+        return
+    }
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(options, key = { it.id }) { option ->
+            val selected = option.id == selectedId
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .selectable(selected, role = Role.Tab, onClick = { onSelect(option.id) })
+            ) {
+                Text(
+                    label(option),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 14.dp)
+                )
             }
         }
     }

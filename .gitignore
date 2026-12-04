@@ -21,3 +21,4 @@ local.properties
 # 報告書、截圖等產出檔，不放進程式碼儲存庫
 /Claude outputs
 /output
+/tmp/

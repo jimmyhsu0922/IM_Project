@@ -36,6 +36,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // 讓程式可以判斷目前是測試版還是正式版（BuildConfig.DEBUG）
+        buildConfig = true
     }
 }
 

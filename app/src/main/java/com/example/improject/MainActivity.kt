@@ -2,6 +2,7 @@ package com.example.improject
 
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -14,12 +15,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -28,6 +31,8 @@ import com.example.improject.domain.Role
 import com.example.improject.ui.SessionState
 import com.example.improject.ui.SessionViewModel
 import com.example.improject.ui.admin.AdminScreen
+import com.example.improject.ui.auth.ChangePasswordDialog
+import com.example.improject.ui.auth.ForceChangePasswordScreen
 import com.example.improject.ui.auth.LoginScreen
 import com.example.improject.ui.student.StudentChatScreen
 import com.example.improject.ui.teacher.TeacherChatScreen
@@ -73,6 +78,19 @@ fun AppRoot(sessionViewModel: SessionViewModel = viewModel()) {
     val error by sessionViewModel.error.collectAsState()
     val busy by sessionViewModel.busy.collectAsState()
     val failureCount by sessionViewModel.failureCount.collectAsState()
+    val passwordDialogOpen by sessionViewModel.passwordDialogOpen.collectAsState()
+    val passwordBusy by sessionViewModel.passwordBusy.collectAsState()
+    val passwordError by sessionViewModel.passwordError.collectAsState()
+    val notice by sessionViewModel.notice.collectAsState()
+    val context = LocalContext.current
+
+    LaunchedEffect(notice) {
+        val text = notice
+        if (text != null) {
+            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            sessionViewModel.clearNotice()
+        }
+    }
 
     when (val current = state) {
         SessionState.Loading -> {
@@ -91,17 +109,36 @@ fun AppRoot(sessionViewModel: SessionViewModel = viewModel()) {
         is SessionState.SignedIn -> {
             val user = current.user
             val onLogout = { sessionViewModel.logout() }
-            key(user.uid) {
-                val storeOwner = remember { LoginSessionStoreOwner() }
-                DisposableEffect(storeOwner) {
-                    onDispose { storeOwner.viewModelStore.clear() }
-                }
-                CompositionLocalProvider(LocalViewModelStoreOwner provides storeOwner) {
-                    when (user.role) {
-                        Role.STUDENT -> StudentChatScreen(user = user, onLogout = onLogout)
-                        Role.TEACHER -> TeacherChatScreen(user = user, onLogout = onLogout)
-                        Role.ADMIN -> AdminScreen(user = user, onLogout = onLogout)
+            val onChangePassword = { sessionViewModel.openPasswordDialog() }
+            if (user.mustChangePassword) {
+                ForceChangePasswordScreen(
+                    name = user.realName,
+                    busy = passwordBusy,
+                    error = passwordError,
+                    onSubmit = { old, new, confirm -> sessionViewModel.changePassword(old, new, confirm) },
+                    onLogout = onLogout
+                )
+            } else {
+                key(user.uid) {
+                    val storeOwner = remember { LoginSessionStoreOwner() }
+                    DisposableEffect(storeOwner) {
+                        onDispose { storeOwner.viewModelStore.clear() }
                     }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides storeOwner) {
+                        when (user.role) {
+                            Role.STUDENT -> StudentChatScreen(user = user, onLogout = onLogout, onChangePassword = onChangePassword)
+                            Role.TEACHER -> TeacherChatScreen(user = user, onLogout = onLogout, onChangePassword = onChangePassword)
+                            Role.ADMIN -> AdminScreen(user = user, onLogout = onLogout, onChangePassword = onChangePassword)
+                        }
+                    }
+                }
+                if (passwordDialogOpen) {
+                    ChangePasswordDialog(
+                        busy = passwordBusy,
+                        error = passwordError,
+                        onSubmit = { old, new, confirm -> sessionViewModel.changePassword(old, new, confirm) },
+                        onDismiss = { sessionViewModel.closePasswordDialog() }
+                    )
                 }
             }
         }

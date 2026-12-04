@@ -34,26 +34,53 @@ enum class GradeBand(val key: String, val label: String) {
 val CATEGORY_LABELS = listOf("問候與日常", "回應與確認", "讚美與肯定", "感謝與道歉", "關心與鼓勵", "合作與團隊", "求助與師生")
 const val CATEGORY_COUNT = 7
 
-/** users/{uid} */
+/**
+ * users/{uid}
+ * 學生只屬於一個班級（classIds 只有一個），可以參加多個社團；
+ * 老師可以負責多個班級與多個社團。
+ */
 data class AppUser(
     val uid: String = "",
     val account: String = "",
     val realName: String = "",
     val role: Role = Role.STUDENT,
     val grade: Int = 0,
-    val classId: String = "",
-    val clubId: String = "",
-    val active: Boolean = true
+    val classIds: List<String> = emptyList(),
+    val clubIds: List<String> = emptyList(),
+    val active: Boolean = true,
+    /** 管理員建立的帳號第一次登入時必須先改密碼。 */
+    val mustChangePassword: Boolean = false,
+    /** 最後一次登入的那台裝置的登入代碼；同一個帳號只能有一台裝置在線上。 */
+    val sessionId: String = "",
+    /** 座號；0 表示還沒有座號（例如重新編班前的待分班學生、老師）。 */
+    val seatNo: Int = 0
 ) {
     val gradeBand: GradeBand get() = GradeBand.forGrade(grade)
+
+    /** 學生的班級（老師則是第一個負責的班級）。 */
+    val primaryClassId: String get() = classIds.firstOrNull().orEmpty()
+
+    /** 這個人可以進入的所有聊天室：先班級、後社團。 */
+    val roomIds: List<String> get() = (classIds + clubIds).distinct()
 }
 
-/** classes/{classId} */
+/**
+ * classes/{classId}
+ * 一個班級代表一個學年的一群人。新學年匯入全校名單時，班級一律重建成新學年的新班級，
+ * 上一學年的班級封存（archived），聊天紀錄只有管理員看得到。代碼只是識別用。
+ */
 data class SchoolClass(
     val id: String = "",
     val name: String = "",
     val grade: Int = 0,
-    val schoolYear: String = ""
+    /** 班號，例如「三年二班」的 2。 */
+    val number: Int = 0,
+    /** 目前學年，例如 115。 */
+    val schoolYear: String = "",
+    /** 班導的 uid；空字串表示還沒指定。 */
+    val homeroomTeacherId: String = "",
+    /** 已封存：重新編班或畢業後的舊班級，不再有成員，聊天紀錄保留給管理員查看。 */
+    val archived: Boolean = false
 )
 
 /** clubs/{clubId} */
@@ -87,7 +114,16 @@ data class ChatMessage(
     val vocabId: String = "",
     val category: Int = 0,
     val timestamp: Long = 0L,
-    val edited: Boolean = false
+    val edited: Boolean = false,
+    /** 老師隱藏的訊息：學生端只會看到「已被老師隱藏」。 */
+    val hidden: Boolean = false
+)
+
+/** 聊天室切換列上的一個選項。 */
+data class RoomOption(
+    val id: String,
+    val name: String,
+    val isClub: Boolean
 )
 
 /** vocabulary/{vocabId} */

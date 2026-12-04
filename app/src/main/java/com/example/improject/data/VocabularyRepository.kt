@@ -31,12 +31,27 @@ class VocabularyRepository {
         vocabulary.document(id).update(mapOf("enabled" to enabled)).awaitResult()
     }
 
-    /** 把程式內建的預設句庫寫進資料庫，回傳寫入筆數。同代碼的句子會被覆蓋。 */
-    suspend fun importDefaults(): Int {
-        val entries = DefaultVocabulary.all()
-        val batch = db.batch()
-        entries.forEach { batch.set(vocabulary.document(it.id), it.toMap()) }
-        batch.commit().awaitResult()
+    suspend fun delete(id: String) {
+        vocabulary.document(id).delete().awaitResult()
+    }
+
+    /**
+     * 把程式內建的預設句庫寫進資料庫，回傳寫入筆數。
+     * overwrite = false：只補上資料庫裡還沒有的句子，管理員改過的句子不會被蓋掉。
+     * overwrite = true：全部還原成預設內容。
+     */
+    suspend fun importDefaults(overwrite: Boolean): Int {
+        val existing: Set<String> = if (overwrite) {
+            emptySet()
+        } else {
+            vocabulary.get().awaitResult().documents.map { it.id }.toSet()
+        }
+        val entries = DefaultVocabulary.all().filter { it.id !in existing }
+        entries.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { batch.set(vocabulary.document(it.id), it.toMap()) }
+            batch.commit().awaitResult()
+        }
         return entries.size
     }
 }

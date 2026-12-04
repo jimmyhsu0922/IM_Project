@@ -30,9 +30,15 @@ service cloud.firestore {
       return hasProfile() && me().role == 'teacher';
     }
 
-    // 聊天室代碼等於班級或社團代碼；只有該班級或社團的成員能進入
+    // 聊天室代碼等於班級或社團代碼；只有該班級或社團的成員能進入。
+    // 同時支援新格式（classIds、clubIds 清單）與舊格式（classId、clubId 字串）。
     function inRoom(roomId) {
-      return hasProfile() && (me().classId == roomId || me().clubId == roomId);
+      return hasProfile() && (
+        roomId in me().get('classIds', [])
+        || roomId in me().get('clubIds', [])
+        || me().get('classId', '') == roomId
+        || me().get('clubId', '') == roomId
+      );
     }
 
     // 第一個管理員：信箱必須和 App 裡 Accounts.ADMIN_ACCOUNT、EMAIL_DOMAIN 一致
@@ -44,13 +50,39 @@ service cloud.firestore {
       return /databases/$(database)/documents/vocabulary/$(vocabId);
     }
 
-    // 學生只能送出句庫裡的句子，或該句子的推薦回應
-    function isAllowedStudentText(data) {
-      return data.vocabId is string
-        && data.vocabId != ''
+    function vocab(vocabId) {
+      return get(vocabPath(vocabId)).data;
+    }
+
+    // 新訊息只能有這些欄位，而且發送者的代碼、姓名、角色都必須是本人
+    function isValidMessage(data) {
+      return data.keys().hasOnly(['text', 'senderId', 'senderName', 'senderRole', 'vocabId', 'category', 'timestamp', 'edited'])
+        && data.keys().hasAll(['text', 'senderId', 'senderName', 'senderRole', 'vocabId', 'category', 'timestamp', 'edited'])
+        && data.text is string
+        && data.text.size() > 0
+        && data.text.size() <= 500
+        && data.senderId == request.auth.uid
+        && data.senderName == me().realName
+        && data.senderRole == me().role
+        && data.vocabId is string
+        && data.category is int
+        && data.timestamp is int
+        && data.edited == false;
+    }
+
+    // 學生：只能送出「啟用中」的句子，或該句子的推薦回應；分類必須和句子一致
+    function isAllowedStudentMessage(data) {
+      return data.vocabId != ''
         && exists(vocabPath(data.vocabId))
-        && (get(vocabPath(data.vocabId)).data.text == data.text
-            || data.text in get(vocabPath(data.vocabId)).data.suggestions);
+        && vocab(data.vocabId).enabled == true
+        && data.category == vocab(data.vocabId).category
+        && (vocab(data.vocabId).text == data.text
+            || data.text in vocab(data.vocabId).suggestions);
+    }
+
+    // 老師：自由輸入，不帶句子代碼，分類固定為 0
+    function isAllowedTeacherMessage(data) {
+      return data.vocabId == '' && data.category == 0;
     }
 
     match /users/{uid} {
@@ -58,7 +90,17 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin()
         || (isBootstrapAdmin() && request.auth.uid == uid && request.resource.data.role == 'admin');
-      allow update, delete: if isAdmin();
+      // 本人只能改兩個欄位：
+      // sessionId（登入時記下這台裝置，讓同帳號的其他裝置登出）
+      // mustChangePassword（改完密碼後取消「下次登入要改密碼」，只能改成 false）
+      allow update: if isAdmin()
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword', 'sessionId'])
+            && (!('mustChangePassword' in request.resource.data.diff(resource.data).affectedKeys())
+                || request.resource.data.mustChangePassword == false)
+            && (!('sessionId' in request.resource.data.diff(resource.data).affectedKeys())
+                || (request.resource.data.sessionId is string && request.resource.data.sessionId.size() <= 64)));
+      allow delete: if isAdmin();
     }
 
     match /classes/{classId} {
@@ -88,18 +130,18 @@ service cloud.firestore {
         allow read: if isAdmin() || inRoom(roomId);
 
         allow create: if inRoom(roomId)
-          && request.resource.data.senderId == request.auth.uid
-          && request.resource.data.senderRole == me().role
-          && request.resource.data.text is string
-          && request.resource.data.text.size() > 0
-          && request.resource.data.text.size() <= 500
-          && (me().role == 'teacher'
-              || (me().role == 'student' && isAllowedStudentText(request.resource.data)));
+          && isValidMessage(request.resource.data)
+          && ((me().role == 'teacher' && isAllowedTeacherMessage(request.resource.data))
+              || (me().role == 'student' && isAllowedStudentMessage(request.resource.data)));
 
-        // 老師只能編輯自己發的訊息，而且只能改內容
-        allow update: if isTeacher() && inRoom(roomId)
-          && resource.data.senderId == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited']);
+        allow update: if isTeacher() && inRoom(roomId) && (
+          // 老師編輯自己發的訊息：只能改內容
+          (resource.data.senderId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited']))
+          // 老師隱藏或取消隱藏聊天室裡的任何一則訊息
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hidden'])
+            && request.resource.data.hidden is bool)
+        );
 
         allow delete: if isAdmin();
       }

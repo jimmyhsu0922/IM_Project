@@ -2,7 +2,10 @@ package com.example.improject.data
 
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
@@ -45,20 +48,28 @@ internal fun <T> Query.asFlow(mapper: (DocumentSnapshot) -> T): Flow<List<T>> = 
     awaitClose { registration.remove() }
 }
 
-/** 把例外轉成給使用者看的中文訊息。 */
+/** 把例外轉成給使用者看的中文訊息；不會把英文原文直接丟給使用者。 */
 fun Throwable.toFriendlyMessage(): String = when (this) {
     is FirebaseAuthWeakPasswordException -> "密碼至少需要 6 個字元"
     is FirebaseAuthInvalidUserException -> "帳號或密碼錯誤"
     is FirebaseAuthInvalidCredentialsException -> "帳號或密碼錯誤"
     is FirebaseAuthUserCollisionException -> "此帳號已經存在"
+    is FirebaseAuthRecentLoginRequiredException -> "登入時間太久，請重新登入後再試一次"
+    is FirebaseTooManyRequestsException -> "嘗試次數太多，請稍等幾分鐘再試"
     is FirebaseNetworkException -> "無法連線，請檢查網路"
-    is FirebaseFirestoreException ->
-        if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-            "沒有權限執行這個動作"
-        } else {
-            "資料庫錯誤：${message ?: code.name}"
-        }
-    else -> message ?: "發生未知錯誤"
+    is FirebaseFirestoreException -> when (code) {
+        FirebaseFirestoreException.Code.PERMISSION_DENIED -> "沒有權限執行這個動作"
+        FirebaseFirestoreException.Code.UNAVAILABLE -> "無法連線，請檢查網路"
+        FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> "連線逾時，請稍後再試"
+        FirebaseFirestoreException.Code.UNAUTHENTICATED -> "登入已失效，請重新登入"
+        FirebaseFirestoreException.Code.NOT_FOUND -> "找不到這筆資料，可能已被刪除"
+        FirebaseFirestoreException.Code.ALREADY_EXISTS -> "這筆資料已經存在"
+        FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> "今天的使用量已達上限，請稍後再試"
+        else -> "資料處理發生問題，請稍後再試"
+    }
+    is FirebaseAuthException -> "登入服務發生問題，請稍後再試"
+    // 程式自己丟出的例外已經寫好中文說明，直接使用；其他一律用通用說明。
+    else -> message?.takeIf { text -> text.any { it in '\u4e00'..'\u9fff' } } ?: "發生錯誤，請稍後再試"
 }
 
 /**
